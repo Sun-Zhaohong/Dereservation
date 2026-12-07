@@ -6,34 +6,29 @@ nodes have original capacities; no seat expansion is used by the update.
 """
 
 from dataclasses import dataclass
-from fractions import Fraction
 
 
 @dataclass(frozen=True)
 class Policy:
     kind: str = "MD"
-    lam: Fraction = Fraction(0)
-
     def __post_init__(self):
-        if self.kind not in {"MD", "RP", "Merit", "Demographic", "WD"}:
+        if self.kind not in {"MD", "RD", "Merit"}:
             raise ValueError(f"Unknown weighted policy: {self.kind}")
-        object.__setattr__(self, "lam", Fraction(str(self.lam)))
-        if self.lam < 0:
-            raise ValueError("lambda must be nonnegative")
 
     @property
     def name(self):
-        return f"WD(lambda={self.lam})" if self.kind == "WD" else self.kind
+        return self.kind
 
 
 class WeightedChoice:
-    def __init__(self, market, policy=Policy()):
+    def __init__(self, market, policy=Policy(), *, original_only=False):
         self.market, self.policy = market, policy
         self.weights, self.bits, self.units = {}, {}, {}
         self.path_updates = 0
         n = len(market.students)
         for i in market.institutions:
-            order = [(s, c) for c in market.precedence[i] for s in market.priorities[i][c]]
+            order = [(s, c) for c in market.precedence[i] for s in market.priorities[i][c]
+                     if not original_only or s in market.original[i][c]]
             unit = 1 << len(order)
             self.units[i] = unit
             self.bits[i] = {edge: 1 << (len(order) - j - 1) for j, edge in enumerate(order)}
@@ -44,15 +39,10 @@ class WeightedChoice:
                 d = int(c in market.reserved and s in market.original[i][c])
                 if policy.kind == "MD":
                     primary = 1
-                elif policy.kind == "RP":
+                elif policy.kind == "RD":
                     primary = q + 1 + d
-                elif policy.kind == "Merit":
-                    primary = q * n + 1 + merit[s]
-                elif policy.kind == "Demographic":
-                    primary = q + 1 + int(s in market.protected)
                 else:
-                    # W_lambda = |X| + lambda D(X), followed by the MD tie-break.
-                    primary = policy.lam.denominator + policy.lam.numerator * d
+                    primary = q * n + 1 + merit[s]
                 weights[s, c] = primary * unit + bit
             self.weights[i] = weights
 
@@ -128,9 +118,8 @@ class WeightedChoice:
     def choose_flow(self, i, applicants):
         """Independent, from-scratch min-cost flow reference implementation.
 
-        One unit per applicant is sent either to a category or an unmatched
-        arc. Forcing maximum flow through categories would incorrectly turn
-        WD into a cardinality-first policy.
+        One unit per applicant is sent either to an eligible category or
+        to the unmatched arc.
         """
         import networkx as nx
 

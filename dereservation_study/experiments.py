@@ -9,11 +9,12 @@ import math
 from pathlib import Path
 import platform
 import random
+import re
 import time
 
 import pandas as pd
 
-from .algorithms import algorithm_suite, attach_legacy_support, _legacy
+from .algorithms import algorithm_suite
 from .generation import generate_indian_market, generate_overlapping_market
 from .metrics import evaluate_outcome, group_outcomes, institution_outcomes, student_ranks
 
@@ -24,7 +25,9 @@ METRICS = ["average_rank", "average_rank_matched", "num_matches", "fill_rate",
            "blocking_pairs", "choice_envy_pairs", "choice_waste_pairs",
            "category_envy_pairs", "category_waste_pairs", "category_blocking_pairs",
            "merit_envy_pairs", "merit_waste_pairs", "minority_matched",
-           "minority_share_matched", "minority_admission_rate", "runtime"]
+           "minority_share_matched", "minority_admission_rate", "released_quota", "runtime"]
+
+BASELINE = {"indian": ("obc_population", .42), "overlapping": ("overlap", .5)}
 
 
 @dataclass
@@ -58,11 +61,7 @@ class StudyResults:
 
 
 def proposed_design(profile="smoke"):
-    """One-factor-at-a-time studies plus a separate runtime experiment.
-
-    The paper profile is a protocol, not a claim that those runs are complete.
-    Use the smoke profile to check the entire notebook in a few seconds.
-    """
+    """Paired, one-factor-at-a-time market designs."""
     if profile not in {"smoke", "quick", "paper"}:
         raise ValueError("profile must be smoke, quick, or paper")
     n, schools = {"smoke": (36, 3), "quick": (150, 8), "paper": (600, 20)}[profile]
@@ -74,17 +73,16 @@ def proposed_design(profile="smoke"):
         for value in values:
             scenarios.append(Scenario(f"{regime}_{axis}={value}", regime,
                                       {**shared, **fixed, axis: value}, axis, value))
-    sweep("indian", "obc_population", (.02, .27) if profile == "smoke" else (.02, .08, .15, .27, .40))
-    sweep("overlapping", "overlap", (0.0, .8) if profile == "smoke" else (0.0, .25, .5, .75, 1.0))
+    indian = dict(obc_population=.42, sc_population=.166, st_population=.086)
+    sweep("indian", "obc_population", (.02, .42) if profile == "smoke" else (.02, .10, .27, .42, .50),
+          **indian)
+    sweep("overlapping", "overlap", (0.0, .5) if profile == "smoke" else (0.0, .25, .5, .75, 1.0))
     if profile != "smoke":
-        sweep("indian", "capacity_ratio", (.75, 1.0, 1.25))
-        sweep("indian", "preference_length", (1, max(2, schools // 2), schools))
-        sweep("indian", "protected_score_shift", (-1.0, 0.0, 1.0))
+        sweep("indian", "capacity_ratio", (.75, 1.0, 1.25), **indian)
+        sweep("indian", "preference_length", (1, max(2, schools // 2), schools), **indian)
+        sweep("indian", "protected_score_shift", (-1.0, 0.0, 1.0), **indian)
         sweep("overlapping", "reserve_fraction", (.2, .4, .6, .8))
         sweep("overlapping", "priority_noise", (0.0, .5, 1.0), heterogeneous_precedence=True)
-        # These robustness cells deliberately expose out-of-domain outcomes
-        # of old soft-bound benchmarks; eligibility_feasible is never hidden.
-        sweep("overlapping", "transferable_fraction", (0.0, .5, 1.0))
         sweep("overlapping", "transfer_access", (.25, .5, 1.0), priority_noise=.5,
               heterogeneous_precedence=True)
     return scenarios, repetitions
@@ -111,7 +109,7 @@ def _source_hash():
     root = Path(__file__).resolve().parent
     study_sources = ("algorithms.py", "experiments.py", "generation.py", "metrics.py", "model.py", "policies.py")
     files = [root / name for name in study_sources]
-    files += [root.parent / "src" / name for name in ("algorithms.py", "instance_generation.py")]
+    files.append(root.parent / "src" / "instance_generation.py")
     digest = hashlib.sha256()
     for path in files:
         digest.update(path.name.encode())
@@ -121,22 +119,30 @@ def _source_hash():
 
 def _manifest(scenarios, repetitions, seed, suites):
     packages = {}
-    for name in ("numpy", "pandas", "networkx", "matplotlib", "gurobipy"):
+    for name in ("numpy", "pandas", "networkx"):
         try:
             packages[name] = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
             packages[name] = None
-    return {"schema_version": 1, "source_sha256": _source_hash(),
+    return {"schema_version": 2, "source_sha256": _source_hash(),
             "python": platform.python_version(), "platform": platform.platform(), "packages": packages,
             "base_seed": seed, "repetitions": repetitions,
             "scenarios": [vars(s) for s in scenarios],
             "algorithms": {regime: [{"name": a.name, "kind": a.kind, "engine": a.engine,
-                                       "policy": a.policy.kind if a.policy else None,
-                                       "lambda": str(a.policy.lam) if a.policy else None}
+                                       "policy": a.policy.kind if a.policy else None}
                                       for a in algorithms] for regime, algorithms in suites.items()},
-            "timing": "perf_counter; mechanism including weights; excludes generation, input copy, metrics, posthoc support, IO",
-            "ci": "normal approximation: mean +/- 1.96 * sample SD / sqrt(n); paired differences use paired samples",
+            "timing": "Matching wall-clock time, including choice construction",
+            "ci": "Mean +/- 1.96 * sample SD / sqrt(n), applied to paired differences where relevant",
             "synthetic": True}
+
+
+def _compatible_platform(saved, current):
+    if saved == current:
+        return True
+    pattern = r"(Windows-[^-]+-\d+\.\d+)\.\d+(-.*)?"
+    old_build = re.fullmatch(pattern, saved or "")
+    new_build = re.fullmatch(pattern, current or "")
+    return bool(old_build and new_build and old_build.groups() == new_build.groups())
 
 
 def _paired_welfare(market, outputs, reference, feasibility):
@@ -174,20 +180,38 @@ def run_study(scenarios, repetitions=2, base_seed=271828, suites=None,
         if not names or len(names) != len(set(names)):
             raise ValueError("Each regime needs uniquely named algorithms")
     # Exclude module-import cold starts from algorithm timings.
-    if any(a.kind in {"DA-open", "Smart-Hard-Reserves", "Soft-Reserves"}
-           for regime in regimes for a in suites[regime]):
-        _legacy()
+    if any(a.engine == "flow" for regime in regimes for a in suites[regime]):
+        import networkx  # noqa: F401
     manifest = _manifest(scenarios, repetitions, base_seed, suites)
     manifest["save_assignments"] = save_assignments
+    runtime_platform = manifest["platform"]
     directory = Path(output_dir) if output_dir is not None else None
     if directory:
         directory.mkdir(parents=True, exist_ok=True)
         manifest_path = directory / "manifest.json"
         if manifest_path.exists() and resume:
-            if json.loads(manifest_path.read_text(encoding="utf-8")) != _clean_json(manifest):
-                raise ValueError("Checkpoint configuration, source, or environment changed. Use a new output_dir or resume=False.")
+            saved = json.loads(manifest_path.read_text(encoding="utf-8"))
+            differences = [key for key, value in _clean_json(manifest).items()
+                           if key != "platform" and saved.get(key) != value]
+            if not _compatible_platform(saved.get("platform"), runtime_platform):
+                differences.append("platform")
+            if differences:
+                raise ValueError(f"Checkpoint settings differ in {', '.join(differences)}. "
+                                 "Use matching settings to resume or choose a separate output directory.")
+            # Keep the starting platform in the checkpoint namespace.
+            manifest["platform"] = saved["platform"]
+            if "checkpoint_source_sha256" in saved:
+                manifest["checkpoint_source_sha256"] = saved["checkpoint_source_sha256"]
+            if verbose and manifest["platform"] != runtime_platform:
+                print(f"Resuming after a Windows build update. New timings use {runtime_platform}.")
         _write_json(manifest_path, manifest)
         (directory / "checkpoints").mkdir(exist_ok=True)
+    checkpoint_config = _clean_json(manifest)
+    # A verified provenance migration can retain the original checkpoint keys.
+    checkpoint_config["source_sha256"] = checkpoint_config.pop(
+        "checkpoint_source_sha256", checkpoint_config["source_sha256"],
+    )
+    checkpoint_prefix = json.dumps(checkpoint_config, sort_keys=True)
     accumulated = {key: [] for key in ("outcomes", "groups", "institutions", "welfare")}
     job = 0
     for scenario in scenarios:
@@ -198,10 +222,12 @@ def run_study(scenarios, repetitions=2, base_seed=271828, suites=None,
             identity = f"{scenario.name}__seed={seed}"
             # The configuration hash prevents stale checkpoints being reused
             # after resume=False or after switching between experiment designs.
-            key = hashlib.sha256((json.dumps(_clean_json(manifest), sort_keys=True) + identity).encode()).hexdigest()[:24]
+            key = hashlib.sha256((checkpoint_prefix + identity).encode()).hexdigest()[:24]
             checkpoint = directory / "checkpoints" / f"{key}.json" if directory else None
             if resume and checkpoint is not None and checkpoint.exists():
                 batch = json.loads(checkpoint.read_text(encoding="utf-8"))
+                for row in batch["outcomes"]:
+                    row.setdefault("runtime_platform", manifest["platform"])
                 if verbose:
                     print(f"[{job}/{len(scenarios)*repetitions}] resume {identity}")
             else:
@@ -220,21 +246,21 @@ def run_study(scenarios, repetitions=2, base_seed=271828, suites=None,
                     start = time.perf_counter()
                     outcome = algorithm.run(isolated_market)
                     runtime = time.perf_counter() - start
-                    outcome = attach_legacy_support(market, outcome)
                     metrics = evaluate_outcome(market, outcome, algorithm, runtime)
                     feasibility[algorithm.name] = metrics["eligibility_feasible"]
-                    batch["outcomes"].append({**context, "algorithm": algorithm.name, **metrics})
+                    batch["outcomes"].append({**context, "algorithm": algorithm.name,
+                                              "runtime_platform": runtime_platform, **metrics})
                     batch["groups"].extend({**context, "algorithm": algorithm.name, **row}
                                            for row in group_outcomes(market, outcome))
                     batch["institutions"].extend({**context, "algorithm": algorithm.name, **row}
                                                  for row in institution_outcomes(market, outcome))
                     outputs[algorithm.name] = outcome
-                reference = "BT" if scenario.regime == "indian" else "DA-open"
-                batch["welfare"] = [{**context, **row} for row in _paired_welfare(market, outputs, reference, feasibility)]
+                batch["welfare"] = [{**context, **row}
+                                    for row in _paired_welfare(market, outputs, "BT", feasibility)]
                 if checkpoint is not None:
                     if save_assignments:
                         batch["assignments"] = {name: {"matching": out.matching, "assignments": out.assignments,
-                                                       "assignment_source": out.assignment_source}
+                                                       "released_quotas": out.released_quotas}
                                                 for name, out in outputs.items()}
                     _write_json(checkpoint, batch)
             for key in accumulated:

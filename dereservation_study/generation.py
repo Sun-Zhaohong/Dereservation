@@ -10,8 +10,8 @@ from .model import Market
 
 
 @contextmanager
-def _legacy_seed(seed):
-    # The original generator uses the global RNG. Preserve the caller's state.
+def _spatial_seed(seed):
+    # The spatial generator uses the global RNG. Preserve the caller's state.
     state = random.getstate()
     random.seed(seed)
     try:
@@ -38,7 +38,7 @@ def _base(seed, num_students, num_institutions, alpha, beta,
         raise ValueError("capacity_ratio must be positive")
     if preference_length is not None and not 0 <= preference_length <= num_institutions:
         raise ValueError("preference_length must lie between zero and the number of schools")
-    with _legacy_seed(seed):
+    with _spatial_seed(seed):
         base = generate_instance(num_students, num_institutions, fam_type, alpha, beta)
     total = round(num_students * capacity_ratio)
     rng = random.Random(seed + 811)
@@ -54,40 +54,17 @@ def _base(seed, num_students, num_institutions, alpha, beta,
     return base
 
 
-def _legacy_projection(market):
-    """Physical reserve slots become lower quotas for the two old benchmarks.
-
-    Type memberships are original reserved-category eligibility, so one student
-    may count toward several soft bounds. Hard-reserve slots still consume one
-    seat per student. These are distinct interpretations, kept explicit.
-    """
-    base = market.base
-    cats = [c for c in market.precedence[market.institutions[0]] if c in market.reserved]
-    base["all_categories"] = cats
-    base["categories"] = {
-        s: {c for c in cats if any(s in market.original[i][c] for i in market.institutions)}
-        for s in market.students
-    }
-    base["bounds"] = {
-        i: {"lower": {c: market.quotas[i][c] for c in cats},
-            "upper": {c: base["capacities"][i] for c in cats}}
-        for i in market.institutions
-    }
-    return market.validate()
-
-
 def generate_indian_market(seed=0, num_students=200, num_institutions=10,
-                           obc_population=0.12, sc_population=0.15,
-                           st_population=0.075, quota_shares=None,
+                           obc_population=0.42, sc_population=0.166,
+                           st_population=0.086, quota_shares=None,
                            capacity_ratio=1.0, preference_length=None,
                            alpha=0.4, beta=0.4, fam_type="independent",
                            priority_mode="common_merit", protected_score_shift=0.0):
-    """Stylized vertical reservations, not an empirical Indian dataset.
+    """Generate a synthetic market with Indian vertical reservations.
 
-    Only OBC seats can transfer; SC/ST remain exclusive. Default seat shares
-    are illustrative 50.5/27/15/7.5 percent. OBC supply varies independently.
-    Demographics are sampled per student; only location/preferences reuse the
-    old family model. A positive score shift favors protected students in merit.
+    Only OBC seats can transfer. SC and ST seats remain exclusive.
+    Demographics are sampled per student. A positive score shift favors
+    protected students in merit.
     """
     shares = quota_shares or {"g": .505, "OBC": .27, "SC": .15, "ST": .075}
     if set(shares) != {"g", "OBC", "SC", "ST"}:
@@ -107,7 +84,6 @@ def generate_indian_market(seed=0, num_students=200, num_institutions=10,
     if priority_mode == "common_merit":
         base["inst_prefs"] = {i: list(common) for i in base["institutions"]}
     else:
-        # Reuse school-specific walk-zone priorities unless a score shift was requested.
         if protected_score_shift:
             raise ValueError("protected_score_shift requires common_merit")
     quotas, original, transfers, priorities, precedence = {}, {}, {}, {}, {}
@@ -124,30 +100,29 @@ def generate_indian_market(seed=0, num_students=200, num_institutions=10,
                             sc_population=sc_population, st_population=st_population,
                             priority_mode=priority_mode, protected_score_shift=protected_score_shift,
                             quota_shares=dict(shares))
-    return _legacy_projection(Market(base, quotas, original, transfers, priorities,
-                                     precedence, set(groups), groups))
+    return Market(base, quotas, original, transfers, priorities,
+                  precedence, set(groups), groups).validate()
 
 
 def generate_overlapping_market(seed=0, num_students=200, num_institutions=10,
                                 num_types=3, type_probability=0.3, overlap=0.3,
-                                reserve_fraction=0.6, transferable_fraction=1.0,
-                                transfer_access=1.0, priority_noise=0.0,
+                                reserve_fraction=0.6, transfer_access=1.0, priority_noise=0.0,
                                 heterogeneous_precedence=False,
                                 capacity_ratio=1.0, preference_length=None,
                                 alpha=0.4, beta=0.4, fam_type="independent"):
     """Overlapping types and optional category-specific priorities/permissions.
 
     ``overlap`` mixes independent Bernoulli type membership with a common
-    Bernoulli draw, preserving each type's marginal probability. A fraction of
-    reserved categories permits transfers; ``transfer_access`` is the fraction
-    of nonmembers additionally eligible at those categories. At the default
-    full transfer access all old soft-bound outcomes are implementable.
+    Bernoulli draw, preserving each type's marginal probability. One third
+    of reserved categories at each institution, rounded up, are exclusive.
+    For other categories, transfer_access is the probability that a
+    nonmember is eligible for a released seat.
     """
     if type(num_types) is not int or num_types < 1:
         raise ValueError("num_types must be a positive integer")
     for name, p in {"type_probability": type_probability, "overlap": overlap,
-                    "reserve_fraction": reserve_fraction, "transferable_fraction": transferable_fraction,
-                    "transfer_access": transfer_access, "priority_noise": priority_noise}.items():
+                    "reserve_fraction": reserve_fraction, "transfer_access": transfer_access,
+                    "priority_noise": priority_noise}.items():
         if not 0 <= p <= 1:
             raise ValueError(f"{name} must lie in [0, 1]")
     base = _base(seed, num_students, num_institutions, alpha, beta,
@@ -163,15 +138,16 @@ def generate_overlapping_market(seed=0, num_students=200, num_institutions=10,
                 groups[c].add(s)
     shares = {"g": 1 - reserve_fraction, **{c: reserve_fraction / num_types for c in cats}}
     quotas, original, transfers, priorities, precedence = {}, {}, {}, {}, {}
+    hard_count = (num_types + 2) // 3
     for i in base["institutions"]:
         quotas[i] = _apportion(base["capacities"][i], shares)
         order = list(cats)
         rng.shuffle(order)
-        enabled = set(order[:round(transferable_fraction * num_types)])
+        hard = set(rng.sample(cats, hard_count))
         precedence[i] = ["g"] + (order if heterogeneous_precedence else cats)
         original[i] = {"g": set(base["students"]), **{c: set(groups[c]) for c in cats}}
         transfers[i] = {"g": set(), **{c: {s for s in base["students"] if s not in groups[c]
-                                          and c in enabled and rng.random() < transfer_access} for c in cats}}
+                                          and c not in hard and rng.random() < transfer_access} for c in cats}}
         priorities[i] = {}
         merit_rank = {s: r for r, s in enumerate(base["inst_prefs"][i])}
         for c in shares:
@@ -182,8 +158,8 @@ def generate_overlapping_market(seed=0, num_students=200, num_institutions=10,
             priorities[i][c] = sorted(original[i][c], key=key) + sorted(transfers[i][c], key=key)
     base["metadata"].update(regime="overlapping", num_types=num_types,
                             type_probability=type_probability, overlap=overlap,
-                            reserve_fraction=reserve_fraction, transferable_fraction=transferable_fraction,
+                            reserve_fraction=reserve_fraction, hard_categories_per_school=hard_count,
                             transfer_access=transfer_access, priority_noise=priority_noise,
                             heterogeneous_precedence=heterogeneous_precedence)
-    return _legacy_projection(Market(base, quotas, original, transfers, priorities,
-                                     precedence, set(cats), groups))
+    return Market(base, quotas, original, transfers, priorities,
+                  precedence, set(cats), groups).validate()

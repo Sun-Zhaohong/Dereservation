@@ -96,15 +96,13 @@ def evaluate_outcome(market, outcome, algorithm, runtime):
         "majority_admission_rate": _ratio(len(matched - market.protected), n - len(market.protected)),
         "reserved_capacity": reserved_capacity, "total_capacity": total,
         "eligibility_feasible": feasible,
-        "unsupported_students": sum(len(outcome.matching[i]) - len(outcome.assignments.get(i, {}))
-                                    for i in market.institutions),
-        "assignment_source": outcome.assignment_source,
+        "released_quota": sum(sum(quotas.values()) for quotas in outcome.released_quotas.values()),
         "runtime": runtime, **outcome.diagnostics,
     }
     d = transferred = occupied = 0
     max_d = 0
     if feasible:
-        protecting = WeightedChoice(market, Policy("RP"))
+        protecting = WeightedChoice(market, Policy("RD"))
         for i in market.institutions:
             for s, c in outcome.assignments[i].items():
                 if c in market.reserved:
@@ -121,11 +119,6 @@ def evaluate_outcome(market, outcome, algorithm, runtime):
         original_reserved_utilization=_ratio(d, reserved_capacity) if feasible else nan,
         original_reserved_seats_max_for_cohort=max_d if feasible else nan,
         avoidable_original_reservation_loss=max_d - d if feasible else nan,
-        # BT/multi-run quotas record administrative conversion, distinct from
-        # an ED assignment (a converted slot may still be occupied by OBC).
-        obc_quota_converted=(sum(market.quotas[i]["OBC"] - outcome.effective_quotas[i]["OBC"]
-                                for i in market.institutions) if outcome.effective_quotas else nan),
-        converted_seats_occupied=(sum(map(len, outcome.converted.values())) if outcome.effective_quotas else nan),
     )
     metrics.update(blocking_statistics(market, outcome, algorithm, feasible))
     return metrics

@@ -74,9 +74,7 @@ class Outcome:
     matching: dict                # institution -> admitted student list
     assignments: dict             # institution -> {student: original seat category}
     diagnostics: dict = field(default_factory=dict)
-    effective_quotas: dict | None = None
-    converted: dict = field(default_factory=dict)  # operationally converted OBC slots
-    assignment_source: str = "mechanism"
+    released_quotas: dict = field(default_factory=dict)  # institution -> category -> released count
 
 
 def validate_placements(market, matching):

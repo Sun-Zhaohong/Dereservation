@@ -14,7 +14,6 @@ from .algorithms import Algorithm
 from .experiments import summarize
 from .generation import generate_indian_market, generate_overlapping_market
 from .policies import Policy
-from .reporting import without_wd
 
 
 LABELS = {
@@ -43,19 +42,17 @@ AXIS_LABELS = {
     "protected_score_shift": "Merit score shift for protected applicants",
     "reserve_fraction": "Reserved share of seats",
     "priority_noise": "Category priority noise",
-    "transferable_fraction": "Share of categories allowing transfers",
     "transfer_access": "Probability of transfer eligibility for nonmembers",
 }
 
 COLORS = {
-    "DA": "#4b5563", "DA-open": "#4b5563", "Multi-run DA": "#a8611e",
-    "BT": "#2865a8", "Smart-Hard-Reserves": "#a8611e", "Soft-Reserves": "#2865a8",
-    "MD": "#007f66", "RP": "#993e71", "Merit": "#4b4291", "Demographic": "#a63831",
+    "DA": "#4b5563", "BT": "#2865a8", "Forward Transfers": "#a8611e",
+    "Smart-Hard Reserves": "#b34236", "Merit": "#4b4291", "RD": "#993e71", "MD": "#007f66",
 }
 ALGORITHM_ORDER = {name: position for position, name in enumerate(COLORS)}
 MARKERS = ("o", "s", "^", "D", "v", "P", "X")
 DASHES = ("-", (0, (5, 2)), (0, (1.1, 1.6)), (0, (6, 2, 1, 2)),
-          (0, (3, 2)), (0, (1, 1.5, 5, 1.5)))
+          (0, (3, 2)), (0, (1, 1.5, 5, 1.5)), (0, (8, 2, 2, 2, 2, 2)))
 
 
 def save_figure(figure, directory, stem):
@@ -93,19 +90,20 @@ def _coincident_markers(points, logarithmic):
 
 
 def plot_sweep(outcomes, regime, axis, metrics=None, output_dir=None):
-    """Draw all algorithms together on one set of axes per metric."""
+    """Draw the seven comparison curves together on one set of axes per metric."""
     defaults = tuple(metric for group in SWEEP_METRICS.values() for metric in group)
     metrics = tuple(metrics or defaults)
-    data = without_wd(outcomes[(outcomes["regime"] == regime) & (outcomes["axis"] == axis)])
+    data = outcomes[(outcomes["regime"] == regime) & (outcomes["axis"] == axis)
+                    & outcomes.algorithm.isin(COLORS)]
     if data.empty:
         raise ValueError("No outcomes for that regime and sweep")
     feasible = data[data.eligibility_feasible]
-    names = sorted(data.algorithm.unique(), key=lambda name: (ALGORITHM_ORDER.get(name, len(COLORS)), name))
+    names = sorted(data.algorithm.unique(), key=ALGORITHM_ORDER.__getitem__)
     values = sorted(data.value.unique())
     styles = {}
     handles = []
     for j, name in enumerate(names):
-        color = COLORS.get(name, plt.get_cmap("tab10")(j % 10))
+        color = COLORS[name]
         # Draw wider strokes first. Narrow dashed strokes leave the wider
         # lines visible even when several means follow the same path.
         width = 1.35 + 2.7 * (len(names) - j - 1) / max(1, len(names) - 1)
@@ -153,6 +151,8 @@ def plot_sweep(outcomes, regime, axis, metrics=None, output_dir=None):
                        color=line["color"], markeredgecolor="white", markeredgewidth=.65,
                        zorder=4 + len(names))
         panel.set(xlabel=x_label, ylabel=LABELS.get(metric, metric.replace("_", " ")), xticks=values)
+        if axis in {"obc_population", "reserve_fraction", "transfer_access"}:
+            panel.xaxis.set_major_formatter(PercentFormatter(1))
         if metric in {"minority_share_matched", "fill_rate"}:
             panel.yaxis.set_major_formatter(PercentFormatter(1))
         panel.grid(axis="y", alpha=.25)
@@ -216,14 +216,14 @@ def benchmark_weighted_engines(sizes=(30, 60, 120), repetitions=3, regime="overl
 
 
 def audit_results(study):
-    """Empirical consistency checks, not proofs or publication claims."""
+    """Check feasibility, seat accounting, and choice-rule invariants."""
     data = study.outcomes
-    weighted = data.algorithm.isin(["MD", "RP", "Merit", "Demographic"]) | data.algorithm.str.startswith("WD(")
-    if not data.loc[weighted, "eligibility_feasible"].all():
-        raise AssertionError("A weighted mechanism returned an ineligible assignment")
+    weighted = data.algorithm.isin(["MD", "RD", "Merit", "Smart-Hard Reserves"])
+    if not data.eligibility_feasible.all():
+        raise AssertionError("A mechanism returned an ineligible assignment")
     if not data.loc[weighted, "choice_stable"].all():
         raise AssertionError("A weighted DA outcome has a choice blocking pair")
-    fair = data.algorithm.isin(["MD", "RP"]) | data.algorithm.str.startswith("WD(")
+    fair = data.algorithm.isin(["MD", "RD"])
     if not (data.loc[fair, "category_envy_pairs"] == 0).all():
         raise AssertionError("A priority-consistent weighted policy violated admission fairness")
     welfare = study.welfare
@@ -231,9 +231,10 @@ def audit_results(study):
                   if not welfare.empty else welfare)
     if not comparison.empty and not (comparison.students_worse == 0).all():
         raise AssertionError("MD/BT Indian welfare comparison failed")
-    valid = data[data.eligibility_feasible]
-    if not ((valid.original_reserved_seats + valid.dereserved_seats) == valid.reserved_seats_occupied).all():
+    if not ((data.original_reserved_seats + data.dereserved_seats) == data.reserved_seats_occupied).all():
         raise AssertionError("Original and transferred reserved-seat counts do not partition occupancy")
+    if not data.loc[data.algorithm.isin(["DA", "Smart-Hard Reserves"]), "dereserved_seats"].eq(0).all():
+        raise AssertionError("A hard-reserve mechanism used a transferred seat")
     return {"evaluated_mechanisms": len(data), "weighted_runs": int(weighted.sum()),
-            "unsupported_legacy_runs": int((~data.eligibility_feasible).sum()),
+            "choice_blocking_pairs": int(data.blocking_pairs.sum()),
             "md_bt_welfare_comparisons": len(comparison)}

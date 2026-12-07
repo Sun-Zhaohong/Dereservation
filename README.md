@@ -1,115 +1,101 @@
 # Efficient de-reservation in matching markets
 
-This study compares reserve mechanisms in two synthetic settings, a stylized
-Indian vertical reservation market and a market with overlapping eligibility.
-The paper profile contains 32 settings, with 100 paired market draws per setting,
-600 students per market, and 20 institutions. Each setting compares six methods.
+The study compares eight mechanisms on paired synthetic markets with Indian
+vertical reservations and overlapping eligibility. Each mechanism records the
+actual seat category used by every admitted student.
 
-The Indian design fixes expected SC and ST applicant shares at 16.6% and 8.6%
-and sweeps the OBC share over 2%, 10%, 27%, 42%, and 50%. The capacity, list-length,
-and merit-score sweeps use 42% OBC. The
-[notebook](dereservation_study/experiments.ipynb) runs the study and produces
-the tables and figures.
+## Run the study
 
-## Reproduce the reports
+From the repository root, create a Python 3.10 or later environment.
 
-From the repository root, create a Python environment and select it as the
-Jupyter kernel. The study uses Python 3.10 or newer.
+    python -m venv .venv
 
-```sh
-python -m venv .venv
-```
+Activate it with `.venv\Scripts\Activate.ps1` in PowerShell or
+`source .venv/bin/activate` in Bash. Install the requirements and select the
+environment as the Jupyter kernel.
 
-Activate with `.venv\Scripts\Activate.ps1` in PowerShell or `source
-.venv/bin/activate` in Bash, then run:
+    python -m pip install -r dereservation_study/requirements.txt
+    jupyter lab dereservation_study/experiments.ipynb
 
-```sh
-python -m pip install -r dereservation_study/requirements.txt
-jupyter lab dereservation_study/experiments.ipynb
-```
+Run all cells in the [notebook](dereservation_study/experiments.ipynb). The paper profile uses 600
+students, 20 institutions, and 100 draws at each of 29 settings. The smoke and
+quick profiles use smaller markets. Keep `RESUME = True` to continue from a
+checkpoint or load completed results. Each profile saves data under
+`dereservation_study/results/<profile>/main/` and reports under
+`dereservation_study/results/<profile>/reports/`.
 
-Run all cells with `RESUME = True`. On the first run, the notebook computes the
-14 revised Indian settings and reuses the bundled results for the 18 overlapping
-settings. It also reuses the saved examples and MD timing benchmark. If the
-archive is absent, the notebook computes these results from the same design and
-seeds. Timings from a fresh run depend on the machine.
+To resume, use the same Python environment and experiment settings as the
+initial run. Windows build updates within the same release can resume from
+saved checkpoints. Each outcome records the platform on which it was timed.
 
-The notebook checkpoints each completed market and validates caches against the
-requested design, seeds, and algorithm definitions. It writes the 42% OBC
-summary table, paired welfare counts, and PNG/SVG figures to
-`dereservation_study/results/notebook_indian_demographics/reports/`. Keep the run
-directory to resume or reuse completed results. The study has no commercial
-solver dependency.
+The command-line entry point runs the same market design and writes the
+comparison tables and sweep plots.
+
+    python -m dereservation_study --profile smoke
+    python -m dereservation_study --profile paper
+
+## Markets
+
+- **Indian vertical reservations.** The expected SC and ST applicant shares
+  are 16.6% and 8.6%. The OBC sweep uses 2%, 10%, 27%, 42%, and 50%, with 42%
+  as the baseline for the capacity, preference-list, and merit-score sweeps.
+  Only OBC quota can be released. SC and ST seats remain exclusive.
+- **Overlapping eligibility.** Each student can belong to any of three
+  reserved categories. One category is drawn uniformly at each institution
+  and remains exclusive. The other two permit transfers according to
+  their eligibility lists. The sweeps vary membership overlap, the reserved
+  share, category priority noise with heterogeneous category precedence,
+  and access to transfers.
 
 ## Mechanisms
 
-| Method | Setting | Institutional choice |
-|---|---|---|
-| DA | Indian | Open-first student-proposing deferred acceptance with original quotas |
-| Multi-run DA | Indian | Convert vacant OBC quota to open quota between full DA runs |
-| BT | Indian | Reset original quotas for each choice, then perform backward transfers inside that choice |
-| DA-open | Overlapping | Accept up to capacity in overall school priority order |
-| Smart-Hard-Reserves | Overlapping | Greedily retain students in priority order when the cohort fits the original open and reserved slots |
-| Soft-Reserves | Overlapping | Reject by demographic soft bounds, falling back to school priority when needed |
-| MD | Both | Maximize headcount, then the fixed lexicographic order of category-priority claims |
-| RP | Both | Maximize headcount, then seats used by original eligibles, then the fixed claims order |
-| Merit | Both | Maximize headcount, then total cohort merit, then the fixed claims order |
-
-The Indian design permits transfers only from OBC. The overlapping design varies
-the dependence of three reserved types while holding each marginal probability
-at 0.3. The incumbent overlapping baselines use overall school priority. MD, RP,
-and Merit assign individual seats using fixed integer weights and alternating-path
-updates. Merit can favor a higher-ranked cohort while creating envy under the
-extended category priorities. The Indian BT comparison follows the procedure in
-the [Aygün and Turhan paper](https://doi.org/10.1287/mnsc.2022.4566).
-
-## Archived observations
-
-The compressed CSVs contain the original study, including the overlapping
-observations used by the notebook. The [archive manifest](dereservation_study/data/paper/manifest.json)
-records the design, seed, software versions, and source hash of those runs.
-`pandas.read_csv` reads them directly. Tables join on `instance_id` and
-`algorithm`. Each setting reuses the same seed schedule across mechanisms.
-
-| Table in `data/paper/` | Unit and contents |
+| Mechanism | School choice or transfer schedule |
 |---|---|
-| `outcomes.csv.gz` | 19,200 market outcomes with welfare, seat-use, feasibility, blocking, demographic, and timing metrics |
-| `groups.csv.gz` | Group populations, admission counts and rates, representation, and ranks |
-| `institutions.csv.gz` | Institution capacity, matched students, and protected admissions |
-| `welfare.csv.gz` | Within-market counts and shares of students who improve or worsen relative to BT or DA-open |
-| `runtime_engines.csv` | 200 timings from paired trials of incremental MD and recomputed-flow MD |
-| `paper_example_2_1.csv`, `*_local_frontier.csv` | Small examples and exact local compliance frontiers |
+| DA | Fill open seats and then reserve seats using original eligibility |
+| BT | Recompute school choice after bringing vacant transferable quota forward |
+| Multi-run DA | Restart DA after bringing forward vacant transferable quota from the completed run |
+| Forward Transfers | Fill eligible transferable vacancies after the original reserve pass |
+| Smart-Hard Reserves | Admit in merit order when the cohort can fit the original open and reserved seats |
+| Merit | Maximize headcount, then total admitted merit, then category-priority claims |
+| RD | Maximize headcount, then original reserved-seat use, then category-priority claims |
+| MD | Maximize headcount, then category-priority claims in lexicographic order |
 
-- `average_rank` is one-based. An unmatched student receives list length plus
-  one. `average_rank_matched` conditions on being assigned.
-- `original_reserved_seats` counts reserved seats occupied by original
-  eligibles. `dereserved_seats` counts seats occupied through additional
-  eligibility. Administrative OBC quota changes have separate fields.
-- The overlapping baselines return cohorts. Their seat labels come from a
-  deterministic supporting assignment. `original_reserved_seats_max_for_cohort`
-  gives the largest original-seat count attainable holding the cohort fixed.
-  Default summaries exclude unsupported cohorts and report their incidence.
-- `blocking_pairs` tests whether a preferred institution chooses a student
-  added to its current cohort. `category_*` diagnostics instead use reported
-  seat labels and extended eligibility. `merit_*` uses overall school priority.
-  Envy and vacancies count student–institution pairs.
-- `minority_matched` counts unique students across protected types.
-  `minority_share_matched` divides by all students matched.
-  `minority_admission_rate` divides by all protected applicants.
-- Outcome figures show means with approximate 95% confidence intervals. Runtime
-  figures show medians and interquartile ranges. The raw timings retain isolated
-  long measurements. Paired comparisons use differences on the same market.
+The sequential rules use category priorities for original seats and school-wide
+merit for released seats. A released seat keeps its source category and
+eligibility restrictions. The release schedules follow the
+principles of [Backward Transfers](https://doi.org/10.1287/mnsc.2022.4566) and
+[Forward Transfers](https://arxiv.org/html/2611.39739v1#S6).
 
-## Source map
+## Results
+
+The Indian tables include equal-weight means across the OBC sweep and
+the 42% benchmark. The overlapping table reports the benchmark at overlap
+probability 0.5. The tables include all eight mechanisms. The sweep figures
+compare seven mechanisms on shared axes.
+Results include matched headcount, mean rank, original reserved-seat use,
+transferred seats, protected admissions and their share, and matching time.
+They also record choice blocking, category envy, and eligible vacancies.
+
+An unmatched student receives rank one plus their list length. Mean ranks
+include all students. A protected student counts once even with several
+memberships. An originally reserved seat counts as used through transfer
+when its occupant is eligible only through that seat's transfer rule.
+Released quota is recorded separately.
+
+Sweep figures display means with approximate 95% confidence intervals and
+timings as medians with interquartile ranges. Paired comparisons report
+differences on the same market draws. Both engines in the MD runtime
+benchmark receive the same markets and are checked for identical assignments.
+
+The main outputs are `indian_sweep_summary.csv`, `indian_summary.csv`, `overlapping_summary.csv`,
+`md_vs_bt_counts.csv`, and PNG and SVG figures under `reports/figures/`.
+The run manifest identifies the design, seeds, algorithms, and source hash.
+
+## Code
 
 | File | Role |
 |---|---|
-| `generation.py`, `model.py` | Seeded market generation and eligibility model |
-| `algorithms.py`, `policies.py` | Deferred acceptance, benchmark adapters, and exact institutional choice |
-| `metrics.py`, `experiments.py` | Evaluation, experiment design, and numerical checkpoints |
-| `reporting.py`, `analysis.py` | Archived data loading, audits, and shared-axis plots |
-
-The geographic preference generator and three overlapping benchmarks are reused
-from [`src/`](src/). Generated reports, local checkpoints, cached validation
-runs, and Python environments are ignored by Git. The bundled data and source
-are sufficient to regenerate the paper reports on another machine.
+| `generation.py`, `model.py` | Spatial market generation and seat eligibility |
+| `algorithms.py`, `policies.py` | Deferred acceptance, seat releases, and matching-based choices |
+| `metrics.py`, `experiments.py` | Outcome measurement, paired designs, and checkpoints |
+| `reporting.py`, `analysis.py` | Result reuse, tables, figures, and runtime benchmarks |
